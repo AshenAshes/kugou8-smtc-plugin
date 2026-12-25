@@ -12,6 +12,7 @@
 #include "media_control.h"
 #include "metadata_transition_filter.h"
 #include "shared_metadata.h"
+#include "runtime_policy.h"
 
 namespace plugin {
 
@@ -53,6 +54,8 @@ private:
     std::wstring last_raw_title_;
     bool last_playing_ = false;
     bool playback_initialized_ = false;
+    TimelinePolicy timeline_policy_;
+    ULONGLONG next_health_check_ = 0;
     bool timeline_available_ = false;
     AudioActivityMonitor audio_monitor_;
     KuGouMediaController media_controller_;

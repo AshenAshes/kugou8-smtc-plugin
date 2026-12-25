@@ -9,6 +9,7 @@
 #include "runtime_policy.h"
 
 #include <windows.h>
+#include <tlhelp32.h>
 #include <windows.media.h>
 #include <SystemMediaTransportControlsInterop.h>
 
@@ -32,6 +33,24 @@ constexpr UINT kPollIntervalMs = 500;
 constexpr UINT kMediaControlMessage = WM_APP + 0x150;
 constexpr ULONGLONG kCoverRetryDurationMs = 10000;
 constexpr ULONGLONG kCoverRetryIntervalMs = 750;
+
+DWORD ProcessThreadCount() noexcept {
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    DWORD count = 0;
+    if (Process32FirstW(snapshot, &entry)) {
+        do {
+            if (entry.th32ProcessID == GetCurrentProcessId()) {
+                count = entry.cntThreads;
+                break;
+            }
+        } while (Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return count;
+}
 
 void WaitForPlaybackModule() noexcept {
     const auto wait_started = std::chrono::steady_clock::now();
@@ -229,6 +248,22 @@ void SmtcBridge::Poll() noexcept {
             return;
         }
 
+        const auto tick = GetTickCount64();
+        if (tick >= next_health_check_) {
+            next_health_check_ = tick + 5000;
+            const auto count = ProcessThreadCount();
+            const bool before = timeline_policy_.Throttled();
+            timeline_policy_.ObserveThreads(count);
+            if (before != timeline_policy_.Throttled()) {
+                timeline_policy_.Reset();
+                playback_initialized_ = false;
+                logging::Write(std::wstring(before ? L"SMTC resumed; threads="
+                                                   : L"SMTC suspended; threads=") +
+                               std::to_wstring(count));
+            }
+        }
+        if (timeline_policy_.Throttled()) return;
+
         const std::optional<std::wstring> raw_title =
             shared_metadata_.Read();
         if (raw_title.has_value() && *raw_title != last_raw_title_) {
@@ -261,7 +296,7 @@ void SmtcBridge::Poll() noexcept {
 }
 
 void SmtcBridge::PublishMetadata(const std::wstring& raw_title) {
-    ClearTimeline();
+    if (timeline_available_) ClearTimeline();
     auto updater = smtc_.DisplayUpdater();
     updater.ClearAll();
 
@@ -320,6 +355,7 @@ void SmtcBridge::ClearTimeline() {
     timeline.MaxSeekTime(std::chrono::seconds(0));
     timeline.EndTime(std::chrono::seconds(0));
     smtc_.UpdateTimelineProperties(timeline);
+    timeline_policy_.Reset();
     timeline_available_ = false;
 }
 
@@ -332,6 +368,9 @@ void SmtcBridge::PublishTimeline() {
         }
         return;
     }
+    const auto tick = GetTickCount64();
+    if (!timeline_policy_.Due(sample->position_seconds, sample->duration_seconds,
+                              last_playing_, tick)) return;
     winrt::Windows::Media::SystemMediaTransportControlsTimelineProperties timeline;
     timeline.StartTime(std::chrono::seconds(0));
     timeline.MinSeekTime(std::chrono::seconds(0));
@@ -339,6 +378,8 @@ void SmtcBridge::PublishTimeline() {
     timeline.MaxSeekTime(std::chrono::seconds(sample->duration_seconds));
     timeline.EndTime(std::chrono::seconds(sample->duration_seconds));
     smtc_.UpdateTimelineProperties(timeline);
+    timeline_policy_.Sent(sample->position_seconds, sample->duration_seconds,
+                          last_playing_, tick);
     if (!timeline_available_) {
         logging::Write(L"SMTC timeline available");
     }
@@ -441,7 +482,7 @@ void SmtcBridge::HandleMediaControlCompletion(
         const ULONGLONG now = GetTickCount64();
         playback_command_status_guard_.RecordSuccessfulCommand(action, now);
         const std::optional<bool> requested = RequestedPlaybackState(action);
-        if (requested.has_value()) {
+        if (requested.has_value() && !timeline_policy_.Throttled()) {
             PublishPlaybackStatus(*requested);
             last_playing_ = *requested;
             playback_initialized_ = true;

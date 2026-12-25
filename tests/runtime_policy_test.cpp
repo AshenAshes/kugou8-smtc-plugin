@@ -13,19 +13,46 @@ int wmain() {
             policy.Sent(i / 2, 4000, true, i * 500ULL);
         }
     }
-    if (updates != 360 || !policy.Due(40, 4000, true, 3600000) ||
+    if (updates != 3600 || !policy.Due(40, 4000, true, 3600000) ||
         !policy.Due(3590, 4000, false, 3600000)) return 80;
     policy.Sent(40, 4000, false, 3600000);
     if (policy.Due(40, 4000, false, 7200000) ||
         !policy.Due(41, 4000, false, 7200000) ||
         !policy.Due(40, 4000, true, 7200000)) return 81;
+    policy.ObserveThreads(95);
+    if (policy.Reduced()) return 84;
+    policy.ObserveThreads(96);
+    policy.ObserveThreads(0);
+    policy.ObserveThreads(86);
+    if (!policy.Reduced() || policy.Throttled()) return 85;
+    policy.Reset();
+    int reduced_updates = 0;
+    for (int i = 0; i < 7200; ++i) {
+        if (policy.Due(i / 2, 4000, true, i * 500ULL)) {
+            ++reduced_updates;
+            policy.Sent(i / 2, 4000, true, i * 500ULL);
+        }
+    }
+    if (reduced_updates != 720 ||
+        !policy.Due(100, 4000, true, 3595500) ||
+        !policy.Due(3800, 4000, true, 3595500) ||
+        !policy.Due(3595, 4000, false, 3595500) ||
+        !policy.Due(3595, 4100, true, 3595500)) return 86;
+    policy.ObserveThreads(119);
+    if (policy.Throttled()) return 87;
     policy.ObserveThreads(120);
     policy.ObserveThreads(0);
     policy.ObserveThreads(110);
-    if (!policy.Throttled()) return 82;
+    if (!policy.Throttled() || policy.Due(0, 100, false, 3600000)) return 82;
     policy.ObserveThreads(95);
     policy.Reset();
     if (policy.Throttled() || !policy.Due(40, 4000, false, 7200000)) return 83;
+    if (!policy.Reduced()) return 88;
+    policy.Sent(40, 4000, true, 7200000);
+    if (policy.Due(41, 4000, true, 7201000)) return 89;
+    policy.ObserveThreads(85);
+    if (policy.Reduced() || !policy.Due(41, 4000, true, 7201000)) return 90;
+    std::cout << "Reduced cadence updates: " << reduced_updates << "\n";
     std::cout << "Timeline simulation: 7200 polls -> " << updates << " updates; pressure test passed.\n";
 
     if (plugin::ClassifyProcessPath(

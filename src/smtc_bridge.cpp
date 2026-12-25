@@ -253,7 +253,13 @@ void SmtcBridge::Poll() noexcept {
             next_health_check_ = tick + 5000;
             const auto count = ProcessThreadCount();
             const bool before = timeline_policy_.Throttled();
+            const bool reduced = timeline_policy_.Reduced();
             timeline_policy_.ObserveThreads(count);
+            if (reduced != timeline_policy_.Reduced() && !timeline_policy_.Throttled()) {
+                logging::Write(std::wstring(reduced ? L"SMTC normal cadence; threads="
+                                                    : L"SMTC reduced cadence; threads=") +
+                               std::to_wstring(count));
+            }
             if (before != timeline_policy_.Throttled()) {
                 timeline_policy_.Reset();
                 playback_initialized_ = false;

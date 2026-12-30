@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -17,6 +18,11 @@ public:
     SharedMetadata& operator=(const SharedMetadata&) = delete;
 
     bool Open() noexcept;
+    // Single writer (publisher only). The text is visible in both mapped views.
+    void UpdateLegacyTime(std::int64_t position, std::int64_t duration) noexcept;
+    void PublishLegacy(const std::wstring& title, bool playing,
+                       std::int64_t position, std::int64_t duration) noexcept;
+    const wchar_t* LegacyTime() const noexcept;
     void Publish(const std::wstring& title) noexcept;
     std::optional<std::wstring> Read() const;
 

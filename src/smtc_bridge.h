@@ -12,6 +12,7 @@
 #include "media_control.h"
 #include "metadata_transition_filter.h"
 #include "shared_metadata.h"
+#include "metadata_source.h"
 #include "runtime_policy.h"
 
 namespace plugin {
@@ -38,7 +39,7 @@ private:
     void PublishMetadata(const std::wstring& raw_title);
     void PublishPlaybackStatus(bool playing);
     void TryPublishCoverArt() noexcept;
-    void PublishTimeline();
+    void PublishTimeline(const std::optional<metadata::PlaybackTimeline>& sample);
     void ClearTimeline();
     void OnButtonPressed(
         winrt::Windows::Media::SystemMediaTransportControlsButton button)
@@ -49,6 +50,7 @@ private:
     HMODULE module_ = nullptr;
     HWND window_ = nullptr;
     bool primary_process_ = false;
+    bool smtc_ready_ = false;
     SharedMetadata shared_metadata_;
     metadata::PlaybackMetadataFilter metadata_filter_;
     std::wstring last_raw_title_;

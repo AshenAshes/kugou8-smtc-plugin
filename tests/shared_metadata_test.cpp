@@ -30,6 +30,23 @@ int wmain() {
         return 2;
     }
 
+    plugin::SharedMetadata peer(suffix.c_str());
+    if (!peer.Open()) return 10;
+    const auto check = [&](int pos, int total, const wchar_t* expected) {
+        channel.UpdateLegacyTime(pos, total);
+        return std::wstring(peer.LegacyTime()) == expected;
+    };
+    if (!check(53, 290, L"00:53/04:50") || !check(53, 290, L"00:53/04:50") ||
+        !check(3601, 7202, L"01:00:01/02:00:02") ||
+        !check(0, 3600, L"00:00:00/01:00:00") ||
+        !check(4, 4, L"00:04/00:04") || !check(5, 4, L"") ||
+        !check(-1, 1, L"") || !check(0, 86401, L"") ||
+        !check(0, 60, L"00:00/01:00") || !check(0, 0, L"")) return 11;
+
+    channel.PublishLegacy(L"Artist - Test", true, 125, 322);
+    if (std::wstring(peer.LegacyTime()) != L"02:05/05:22") return 12;
+    channel.PublishLegacy(L"", false, 0, 0);
+    if (*peer.LegacyTime()) return 13;
     constexpr size_t kWriterCount = 6;
     std::array<std::wstring, kWriterCount> values;
     for (size_t index = 0; index < values.size(); ++index) {

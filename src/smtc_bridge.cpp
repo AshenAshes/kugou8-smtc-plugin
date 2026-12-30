@@ -151,10 +151,16 @@ int SmtcBridge::Run(bool require_playback_module) {
     if (!CreateBridgeWindow()) {
         return 4;
     }
-    if (primary_process_ && !InitializeSmtc()) {
-        DestroyWindow(window_);
-        window_ = nullptr;
-        return 5;
+    if (primary_process_) {
+        smtc_ready_ = InitializeSmtc();
+        if (!smtc_ready_) {
+            if (!require_playback_module) {
+                DestroyWindow(window_);
+                window_ = nullptr;
+                return 5;
+            }
+            logging::Write(L"SMTC unavailable; keeping legacy timeline active");
+        }
     }
 
     Poll();
@@ -268,32 +274,35 @@ void SmtcBridge::Poll() noexcept {
                                std::to_wstring(count));
             }
         }
-        if (timeline_policy_.Throttled()) return;
-
-        const std::optional<std::wstring> raw_title =
-            shared_metadata_.Read();
+        const auto raw_title = shared_metadata_.Read();
+        const auto sample = raw_title ? metadata::ReadPlaybackControlTimeline(*raw_title)
+                                      : std::nullopt;
+        const auto now = GetTickCount64();
+        const auto playing = playback_command_status_guard_.Resolve(
+            PlaybackStateForActivity(audio_monitor_.Query()), now);
+        shared_metadata_.PublishLegacy(raw_title ? *raw_title : last_raw_title_,
+                                       playing.value_or(false),
+                                       sample ? sample->position_seconds : 0,
+                                       sample ? sample->duration_seconds : 0);
+        if (!smtc_ready_ || timeline_policy_.Throttled()) return;
         if (raw_title.has_value() && *raw_title != last_raw_title_) {
             PublishMetadata(*raw_title);
             last_raw_title_ = *raw_title;
         }
 
-        const ULONGLONG now = GetTickCount64();
         if (!last_raw_title_.empty() && now <= cover_retry_until_ &&
             now >= next_cover_retry_) {
             TryPublishCoverArt();
             next_cover_retry_ = now + kCoverRetryIntervalMs;
         }
 
-        const std::optional<bool> playing =
-            playback_command_status_guard_.Resolve(
-                PlaybackStateForActivity(audio_monitor_.Query()), now);
         if (playing.has_value() &&
             (!playback_initialized_ || *playing != last_playing_)) {
             PublishPlaybackStatus(*playing);
             last_playing_ = *playing;
             playback_initialized_ = true;
         }
-        PublishTimeline();
+        PublishTimeline(sample);
     } catch (const winrt::hresult_error& error) {
         logging::WriteError(L"SMTC polling", error.code().value);
     } catch (...) {
@@ -365,8 +374,8 @@ void SmtcBridge::ClearTimeline() {
     timeline_available_ = false;
 }
 
-void SmtcBridge::PublishTimeline() {
-    const auto sample = metadata::ReadPlaybackControlTimeline(last_raw_title_);
+void SmtcBridge::PublishTimeline(
+    const std::optional<metadata::PlaybackTimeline>& sample) {
     if (!sample) {
         if (timeline_available_) {
             ClearTimeline();

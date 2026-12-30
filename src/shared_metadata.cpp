@@ -10,9 +10,9 @@ namespace plugin {
 namespace {
 
 constexpr wchar_t kMappingName[] =
-    L"Local\\KuGouSmtcPlugin.Metadata.v1";
+    L"Local\\KuGouSmtcPlugin.Metadata.v2";
 constexpr wchar_t kWriterMutexName[] =
-    L"Local\\KuGouSmtcPlugin.MetadataWriter.v1";
+    L"Local\\KuGouSmtcPlugin.MetadataWriter.v2";
 constexpr size_t kTitleCapacity = 512;
 constexpr DWORD kWriterLockTimeoutMs = 1000;
 
@@ -22,6 +22,12 @@ struct SharedMetadata::Block {
     volatile LONG sequence;
     DWORD writer_process_id;
     wchar_t title[kTitleCapacity];
+    wchar_t separator;
+    wchar_t legacy_time[20];
+    volatile LONG snapshot;
+    DWORD tick;
+    DWORD playing;
+    wchar_t legacy_title[kTitleCapacity];
 };
 
 SharedMetadata::SharedMetadata(const wchar_t* object_name_suffix) noexcept {
@@ -77,6 +83,63 @@ bool SharedMetadata::Open() noexcept {
         return false;
     }
     return true;
+}
+
+void SharedMetadata::PublishLegacy(const std::wstring& title, bool playing,
+                                   std::int64_t position, std::int64_t duration) noexcept {
+    static_assert(offsetof(Block, legacy_time) == 1034);
+    static_assert(offsetof(Block, snapshot) == 1076);
+    static_assert(offsetof(Block, legacy_title) == 1088);
+    if (!block_) return;
+    // One writer; restore even parity if a previous publisher exited mid-write.
+    if (InterlockedCompareExchange(&block_->snapshot, 0, 0) & 1)
+        InterlockedIncrement(&block_->snapshot);
+    InterlockedIncrement(&block_->snapshot);
+    UpdateLegacyTime(position, duration);
+    const auto n = (std::min)(title.size(), kTitleCapacity - 1);
+    std::wmemcpy(block_->legacy_title, title.c_str(), n);
+    block_->legacy_title[n] = 0;
+    block_->playing = playing && n && block_->legacy_time[0] ? 1u : 0u;
+    block_->tick = GetTickCount();
+    InterlockedIncrement(&block_->snapshot);
+}
+
+const wchar_t* SharedMetadata::LegacyTime() const noexcept {
+    return block_ ? block_->legacy_time : L"";
+}
+
+void SharedMetadata::UpdateLegacyTime(std::int64_t position,
+                                      std::int64_t duration) noexcept {
+    if (!block_) return;
+    auto& text = block_->legacy_time;
+    // Legacy readers look for a contiguous UTF-16 elapsed/total pair.
+    // Use only the real control values, including while paused or seeking.
+    if (duration <= 0 || duration > 86400 || position < 0 || position > duration) {
+        SecureZeroMemory(text, sizeof(text));
+        return;
+    }
+    wchar_t next[20]{};
+    const auto elapsed = static_cast<int>(position);
+    const auto total = static_cast<int>(duration);
+    if (total >= 3600) {
+        swprintf_s(next, L"%02d:%02d:%02d/%02d:%02d:%02d",
+                   elapsed / 3600, elapsed / 60 % 60, elapsed % 60,
+                   total / 3600, total / 60 % 60, total % 60);
+    } else {
+        swprintf_s(next, L"%02d:%02d/%02d:%02d",
+                   elapsed / 60, elapsed % 60, total / 60, total % 60);
+    }
+    if (!std::equal(std::begin(next), std::end(next), text)) {
+        // Invalidate the delimiter while changing the two halves.
+        const size_t slash = total >= 3600 ? 8 : 5;
+        text[5] = text[8] = 0;
+        MemoryBarrier();
+        std::copy_n(next, slash, text);
+        std::copy(next + slash + 1, std::end(next), text + slash + 1);
+        MemoryBarrier();
+        text[slash] = L'/';
+    }
+    SecureZeroMemory(next, sizeof(next));
 }
 
 void SharedMetadata::Publish(const std::wstring& title) noexcept {
